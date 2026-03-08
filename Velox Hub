@@ -1,0 +1,764 @@
+local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+local Window = Fluent:CreateWindow({
+    Title = "Velox Hub | Xeno",
+    SubTitle = "Universal Edition",
+    TabWidth = 160,
+    Size = UDim2.fromOffset(620, 520),
+    Acrylic = false,
+    Theme = "Dark",
+    MinimizeKey = Enum.KeyCode.LeftControl
+})
+
+local Tabs = {
+    Main     = Window:AddTab({ Title = "Movement", Icon = "run" }),
+    Visuals  = Window:AddTab({ Title = "Visuals",  Icon = "eye" }),
+    Teleport = Window:AddTab({ Title = "Teleport", Icon = "map-pin" }),
+    Misc     = Window:AddTab({ Title = "Misc",     Icon = "package" }),
+    MainTab  = Window:AddTab({ Title = "Main",     Icon = "home" })
+}
+
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInput  = game:GetService("UserInputService")
+local Lighting   = game:GetService("Lighting")
+local lp         = Players.LocalPlayer
+
+-- Состояния
+local States = {
+    Flying      = false,
+    Noclip      = false,
+    AirWalk     = false,
+    InfJump     = false,
+    Godmode     = false,
+    FullBright  = false,
+    NoFog       = false,
+    ESP         = false,
+    AntiAFK     = false,
+    HitboxExp   = false,
+    Shaders     = false,
+    ClickTP     = false,
+    SuperJump   = false,
+    BunnyHop    = false,
+    LowGravity  = false,
+    Tracers     = false,
+    NameESP     = false
+}
+
+local Values = {
+    FlySpeed    = 50,
+    WalkSpeed   = 16,
+    JumpPower   = 50,
+    HitboxSize  = 10,
+    SuperJump   = 150,
+    Gravity     = workspace.Gravity,
+    SelectedPl  = ""
+}
+
+local connections = {}          -- для отписки при уничтожении
+local airPlatform = nil
+local tracers = {}              -- пул линий
+local espHighlights = {}
+local nameTags = {}             -- {plr = {gui, text, connection}}
+local origLighting = {}
+local createdLightingObjects = {}   -- только то, что создали мы
+
+local function saveLighting()
+    if next(origLighting) ~= nil then return end
+    origLighting = {
+        Brightness      = Lighting.Brightness,
+        ClockTime       = Lighting.ClockTime,
+        OutdoorAmbient  = Lighting.OutdoorAmbient,
+        Ambient         = Lighting.Ambient,
+        GlobalShadows   = Lighting.GlobalShadows,
+        FogEnd          = Lighting.FogEnd,
+        FogStart        = Lighting.FogStart,
+        FogColor        = Lighting.FogColor
+    }
+end
+
+local function restoreLighting()
+    if next(origLighting) == nil then return end
+    for prop, val in pairs(origLighting) do
+        pcall(function() Lighting[prop] = val end)
+    end
+    for _, obj in ipairs(createdLightingObjects) do
+        pcall(function() obj:Destroy() end)
+    end
+    createdLightingObjects = {}
+end
+
+local function ApplyShaders()
+    saveLighting()
+    restoreLighting()
+
+    Lighting.ClockTime = 17.8
+    Lighting.GeographicLatitude = 45
+    Lighting.Brightness = 2.5
+    Lighting.OutdoorAmbient = Color3.fromRGB(80, 50, 40)
+    Lighting.ShadowSoftness = 1
+    Lighting.ExposureCompensation = 0.7
+
+    local atmosphere = Instance.new("Atmosphere")
+    atmosphere.Name = "VeloxAtmosphere"
+    atmosphere.Density = 0.4
+    atmosphere.Offset = 0.2
+    atmosphere.Color = Color3.fromRGB(255, 160, 80)
+    atmosphere.Decay = Color3.fromRGB(200, 80, 30)
+    atmosphere.Glare = 1.5
+    atmosphere.Haze = 3
+    atmosphere.Parent = Lighting
+    table.insert(createdLightingObjects, atmosphere)
+
+    local rays = Instance.new("SunRaysEffect")
+    rays.Name = "VeloxSunRays"
+    rays.Intensity = 0.4
+    rays.Spread = 0.8
+    rays.Parent = Lighting
+    table.insert(createdLightingObjects, rays)
+
+    local bloom = Instance.new("BloomEffect")
+    bloom.Name = "VeloxBloom"
+    bloom.Intensity = 1.2
+    bloom.Size = 40
+    bloom.Threshold = 0.8
+    bloom.Parent = Lighting
+    table.insert(createdLightingObjects, bloom)
+
+    local cc = Instance.new("ColorCorrectionEffect")
+    cc.Name = "VeloxColorCorrection"
+    cc.Saturation = 0.2
+    cc.Contrast = 0.15
+    cc.TintColor = Color3.fromRGB(255, 235, 210)
+    cc.Parent = Lighting
+    table.insert(createdLightingObjects, cc)
+end
+
+-- ==================== Хелперы ====================
+local function getRoot(char)
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHum(char)
+    return char and char:FindFirstChild("Humanoid")
+end
+
+-- ==================== CHARACTER APPLY / RESPAWN ====================
+local function applyCharacterFeatures(char)
+    task.wait(0.3)
+    if not char or not char.Parent then return end
+
+    local hum = getHum(char)
+    local root = getRoot(char)
+    if not hum or not root then return end
+
+    hum.WalkSpeed = Values.WalkSpeed
+    hum.JumpPower = Values.JumpPower
+
+    if States.Noclip then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+    end
+
+    if States.HitboxExp then
+        for _, part in ipairs(char:GetChildren()) do
+            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+                part.Size = Vector3.new(Values.HitboxSize, Values.HitboxSize, Values.HitboxSize)
+                part.Transparency = 0.7
+                part.CanCollide = false
+            end
+        end
+    end
+end
+
+local charConn = lp.CharacterAdded:Connect(applyCharacterFeatures)
+table.insert(connections, charConn)
+
+if lp.Character then
+    task.spawn(applyCharacterFeatures, lp.Character)
+end
+
+-- ==================== GODMODE (HealthChanged + debounce) ====================
+local lastGodHeal = 0
+local function onHealthChanged(health)
+    if not States.Godmode then return end
+    if tick() - lastGodHeal < 0.15 then return end
+    lastGodHeal = tick()
+
+    local hum = getHum(lp.Character)
+    if hum and hum.Health < hum.MaxHealth then
+        hum.Health = hum.MaxHealth
+    end
+end
+
+local godHealthConn
+local function updateGodmode()
+    if States.Godmode then
+        if godHealthConn then return end
+        local hum = getHum(lp.Character)
+        if hum then
+            godHealthConn = hum.HealthChanged:Connect(onHealthChanged)
+            table.insert(connections, godHealthConn)
+            onHealthChanged(hum.Health) -- моментальный хил
+        end
+    else
+        if godHealthConn then
+            pcall(function() godHealthConn:Disconnect() end)
+            godHealthConn = nil
+        end
+    end
+end
+
+-- ==================== LOW GRAVITY ====================
+local function updateGravity()
+    workspace.Gravity = States.LowGravity and 50 or Values.Gravity
+end
+
+-- ==================== HITBOX RESET ====================
+local function resetHitboxes()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp and plr.Character then
+            for _, part in ipairs(plr.Character:GetChildren()) do
+                if part:IsA("BasePart") then
+                    if part.Name == "Head" then
+                        part.Size = Vector3.new(2, 1, 1)
+                    else
+                        part.Size = part.Size -- оставляем оригинал
+                    end
+                    part.Transparency = part.Name == "Head" and 0 or part.Transparency
+                    part.CanCollide = true
+                end
+            end
+        end
+    end
+end
+
+-- ==================== MOVEMENT ====================
+Tabs.Main:AddSlider("WalkSpeed", {
+    Title = "Walk Speed", Min = 16, Max = 300, Default = 16, Rounding = 0,
+    Callback = function(v)
+        Values.WalkSpeed = v
+        local hum = getHum(lp.Character)
+        if hum then hum.WalkSpeed = v end
+    end
+})
+
+Tabs.Main:AddSlider("JumpPower", {
+    Title = "Jump Power", Min = 50, Max = 500, Default = 50, Rounding = 0,
+    Callback = function(v)
+        Values.JumpPower = v
+        local hum = getHum(lp.Character)
+        if hum then hum.JumpPower = v end
+    end
+})
+
+Tabs.Main:AddToggle("Noclip", {
+    Title = "Noclip", Default = false,
+    Callback = function(v)
+        States.Noclip = v
+        if not v and lp.Character then
+            for _, part in ipairs(lp.Character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = true
+                end
+            end
+        end
+    end
+})
+
+local flyBG, flyBV
+Tabs.Main:AddToggle("Fly", {
+    Title = "Fly", Default = false,
+    Callback = function(v)
+        States.Flying = v
+        local root = getRoot(lp.Character)
+        local hum = getHum(lp.Character)
+        if not root or not hum then return end
+
+        if v then
+            pcall(function()
+                if flyBG then flyBG:Destroy() end
+                if flyBV then flyBV:Destroy() end
+            end)
+
+            flyBG = Instance.new("BodyGyro", root)
+            flyBG.P = 9e4
+            flyBG.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+
+            flyBV = Instance.new("BodyVelocity", root)
+            flyBV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+
+            hum.PlatformStand = true
+
+            task.spawn(function()
+                while States.Flying and root.Parent do
+                    pcall(function()
+                        local cam = workspace.CurrentCamera
+                        local move = Vector3.new()
+                        if UserInput:IsKeyDown(Enum.KeyCode.W)    then move += cam.CFrame.LookVector end
+                        if UserInput:IsKeyDown(Enum.KeyCode.S)    then move -= cam.CFrame.LookVector end
+                        if UserInput:IsKeyDown(Enum.KeyCode.D)    then move += cam.CFrame.RightVector end
+                        if UserInput:IsKeyDown(Enum.KeyCode.A)    then move -= cam.CFrame.RightVector end
+                        if UserInput:IsKeyDown(Enum.KeyCode.Space)     then move += cam.CFrame.UpVector end
+                        if UserInput:IsKeyDown(Enum.KeyCode.LeftControl) then move -= cam.CFrame.UpVector end
+
+                        flyBV.Velocity = move * Values.FlySpeed
+                        flyBG.CFrame = cam.CFrame
+                    end)
+                    task.wait()
+                end
+                -- cleanup
+                if flyBG then flyBG:Destroy() end
+                if flyBV then flyBV:Destroy() end
+                if hum then hum.PlatformStand = false end
+            end)
+        else
+            if flyBG then flyBG:Destroy() end
+            if flyBV then flyBV:Destroy() end
+            if hum then hum.PlatformStand = false end
+        end
+    end
+})
+
+Tabs.Main:AddSlider("FlySpeed", {Title = "Fly Speed", Min = 10, Max = 500, Default = 50, Rounding = 0, Callback = function(v) Values.FlySpeed = v end})
+
+-- Infinite Jump
+local infJumpConn
+Tabs.Main:AddToggle("Infinite Jump", {
+    Title = "Infinite Jump", Default = false,
+    Callback = function(v)
+        States.InfJump = v
+        if v then
+            if infJumpConn then infJumpConn:Disconnect() end
+            infJumpConn = UserInput.JumpRequest:Connect(function()
+                local hum = getHum(lp.Character)
+                if States.InfJump and hum then
+                    hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                end
+            end)
+            table.insert(connections, infJumpConn)
+        else
+            if infJumpConn then infJumpConn:Disconnect() end
+        end
+    end
+})
+
+Tabs.Main:AddToggle("Godmode", {Title = "Godmode", Default = false, Callback = function(v) States.Godmode = v updateGodmode() end})
+
+-- Super Jump (только с земли)
+Tabs.Main:AddToggle("SuperJump", {Title = "Super Jump (Space)", Default = false, Callback = function(v) States.SuperJump = v end})
+
+UserInput.InputBegan:Connect(function(input)
+    if input.KeyCode ~= Enum.KeyCode.Space then return end
+    if not States.SuperJump then return end
+
+    local hum = getHum(lp.Character)
+    local root = getRoot(lp.Character)
+    if not hum or not root then return end
+
+    if hum:GetState() == Enum.HumanoidStateType.Landed or hum:GetState() == Enum.HumanoidStateType.Running then
+        root.Velocity = Vector3.new(root.Velocity.X, Values.SuperJump, root.Velocity.Z)
+    end
+end)
+
+Tabs.Main:AddSlider("SuperJumpPower", {Title = "Super Jump Power", Min = 100, Max = 300, Default = 150, Rounding = 0, Callback = function(v) Values.SuperJump = v end})
+
+-- Bunny Hop (velocity версия)
+local bunnyLastJump = 0
+RunService.Stepped:Connect(function(_, dt)
+    if not States.BunnyHop then return end
+    local hum = getHum(lp.Character)
+    local root = getRoot(lp.Character)
+    if not hum or not root then return end
+
+    if hum:GetState() == Enum.HumanoidStateType.Landed and tick() - bunnyLastJump > 0.08 then
+        local moving = UserInput:IsKeyDown(Enum.KeyCode.W) or UserInput:IsKeyDown(Enum.KeyCode.A) or
+                       UserInput:IsKeyDown(Enum.KeyCode.S) or UserInput:IsKeyDown(Enum.KeyCode.D)
+        if moving then
+            bunnyLastJump = tick()
+            root.Velocity = Vector3.new(root.Velocity.X, 52, root.Velocity.Z)
+        end
+    end
+end)
+
+Tabs.Main:AddToggle("LowGravity", {Title = "Low Gravity", Default = false, Callback = function(v) States.LowGravity = v updateGravity() end})
+
+-- ==================== VISUALS ====================
+local TRACER_MAX_DIST = 450
+
+local function updateTracers()
+    if not States.Tracers then return end
+
+    local cam = workspace.CurrentCamera
+    local origin = cam.CFrame.Position
+    local screenCenter = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y - 25)
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == lp then continue end
+        local root = getRoot(plr.Character)
+        if not root then continue end
+
+        local dist = (root.Position - origin).Magnitude
+        if dist > TRACER_MAX_DIST then
+            if tracers[plr] then tracers[plr].Visible = false end
+            continue
+        end
+
+        local line = tracers[plr]
+        if not line then
+            line = Drawing.new("Line")
+            line.Thickness = 1.3
+            line.Color = Color3.fromRGB(255, 70, 70)
+            line.Transparency = 0.8
+            tracers[plr] = line
+        end
+
+        local pos, onScreen = cam:WorldToViewportPoint(root.Position)
+        line.From = screenCenter
+        line.To = Vector2.new(pos.X, pos.Y)
+        line.Visible = onScreen and pos.Z > 0
+    end
+end
+
+local function cleanupTracers()
+    for _, line in pairs(tracers) do pcall(line.Remove, line) end
+    tracers = {}
+end
+
+-- Name ESP (переиспользование)
+local function updateNameTag(plr)
+    if not States.NameESP then return end
+    if plr == lp then return end
+
+    local char = plr.Character
+    if not char then return end
+
+    local head = char:FindFirstChild("Head")
+    local hum = getHum(char)
+    local root = getRoot(char)
+    local myRoot = getRoot(lp.Character)
+    if not head or not hum or not root or not myRoot then return end
+
+    local data = nameTags[plr]
+    if not data then
+        local bg = Instance.new("BillboardGui")
+        bg.Name = "VeloxNameTag"
+        bg.Size = UDim2.new(0, 160, 0, 60)
+        bg.AlwaysOnTop = true
+        bg.StudsOffset = Vector3.new(0, 3.4, 0)
+        bg.MaxDistance = 650
+        bg.Parent = head
+
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.new(1,0,1,0)
+        text.BackgroundTransparency = 1
+        text.TextColor3 = Color3.new(1,1,1)
+        text.TextStrokeTransparency = 0.35
+        text.TextStrokeColor3 = Color3.new(0,0,0)
+        text.Font = Enum.Font.SourceSansBold
+        text.TextScaled = true
+        text.Parent = bg
+
+        data = {gui = bg, text = text}
+        nameTags[plr] = data
+    end
+
+    local dist = (myRoot.Position - root.Position).Magnitude
+    if dist > 650 then
+        data.gui.Enabled = false
+        return
+    end
+
+    data.gui.Enabled = true
+    data.text.Text = string.format("%s\n%.0f studs\nHP: %.0f", plr.Name, dist, hum.Health)
+end
+
+local nameESPHeartbeat
+local function toggleNameESP(v)
+    States.NameESP = v
+    if v then
+        if not nameESPHeartbeat then
+            nameESPHeartbeat = RunService.Heartbeat:Connect(function()
+                if not States.NameESP then return end
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    pcall(updateNameTag, plr)
+                end
+            end)
+            table.insert(connections, nameESPHeartbeat)
+        end
+    else
+        for _, data in pairs(nameTags) do
+            if data and data.gui then pcall(function() data.gui:Destroy() end) end
+        end
+        nameTags = {}
+    end
+end
+
+Players.PlayerRemoving:Connect(function(plr)
+    if espHighlights[plr] then pcall(espHighlights[plr].Destroy, espHighlights[plr]) espHighlights[plr] = nil end
+    if tracers[plr] then pcall(tracers[plr].Remove, tracers[plr]) tracers[plr] = nil end
+    if nameTags[plr] then
+        if nameTags[plr].gui then pcall(nameTags[plr].gui.Destroy, nameTags[plr].gui) end
+        nameTags[plr] = nil
+    end
+end)
+
+RunService.RenderStepped:Connect(function()
+    local char = lp.Character
+    if not char then return end
+
+    if States.Noclip then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+    end
+
+    if States.AirWalk and airPlatform and getRoot(char) then
+        airPlatform.Position = getRoot(char).Position - Vector3.new(0, 3.1, 0)
+    end
+
+    if States.Tracers then
+        updateTracers()
+    end
+
+    if States.FullBright or States.NoFog or States.Shaders then
+        saveLighting()
+    end
+
+    if States.FullBright then
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 14
+        Lighting.OutdoorAmbient = Color3.new(1,1,1)
+        Lighting.Ambient = Color3.new(0.9,0.9,0.9)
+        Lighting.GlobalShadows = false
+    end
+
+    if States.NoFog then
+        Lighting.FogEnd = 999999
+        Lighting.FogStart = 0
+    end
+
+    if not States.FullBright and not States.NoFog and not States.Shaders then
+        restoreLighting()
+    end
+end)
+
+Tabs.Visuals:AddToggle("FullBright", {Title = "FullBright", Default = false, Callback = function(v)
+    States.FullBright = v
+    if v then saveLighting() end
+    if not v and not States.NoFog and not States.Shaders then restoreLighting() end
+end})
+
+Tabs.Visuals:AddToggle("NoFog", {Title = "No Fog", Default = false, Callback = function(v)
+    States.NoFog = v
+    if v then saveLighting() end
+    if not v and not States.FullBright and not States.Shaders then restoreLighting() end
+end})
+
+Tabs.Visuals:AddToggle("ESP", {
+    Title = "Box ESP (Highlight)", Default = false,
+    Callback = function(v)
+        States.ESP = v
+        if v then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= lp and plr.Character then
+                    local hl = Instance.new("Highlight")
+                    hl.FillColor = Color3.fromRGB(220, 60, 60)
+                    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+                    hl.FillTransparency = 0.5
+                    hl.OutlineTransparency = 0.15
+                    hl.Parent = plr.Character
+                    espHighlights[plr] = hl
+                end
+            end
+        else
+            for _, hl in pairs(espHighlights) do pcall(hl.Destroy, hl) end
+            espHighlights = {}
+        end
+    end
+})
+
+Tabs.Visuals:AddToggle("NameESP", {Title = "Name / Distance / HP", Default = false, Callback = toggleNameESP})
+
+Tabs.Visuals:AddToggle("Tracers", {Title = "Tracers", Default = false, Callback = function(v)
+    States.Tracers = v
+    if not v then cleanupTracers() end
+end})
+
+Tabs.Visuals:AddToggle("Evening Shaders", {Title = "Evening Shaders", Default = false, Callback = function(v)
+    States.Shaders = v
+    if v then
+        ApplyShaders()
+        Fluent:Notify({Title = "Shaders", Content = "Activated", Duration = 4})
+    else
+        restoreLighting()
+        Fluent:Notify({Title = "Shaders", Content = "Disabled", Duration = 3})
+    end
+end})
+
+-- ==================== TELEPORT ====================
+local function refreshPlayers()
+    local tbl = {}
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= lp and v.Character and getRoot(v.Character) then
+            table.insert(tbl, v.Name)
+        end
+    end
+    return tbl
+end
+
+local plrDrop = Tabs.Teleport:AddDropdown("SelectPlayer", {Title = "Select Player", Values = refreshPlayers()})
+plrDrop:OnChanged(function(v) Values.SelectedPl = v end)
+
+Tabs.Teleport:AddButton({Title = "Teleport", Callback = function()
+    local target = Players:FindFirstChild(Values.SelectedPl)
+    local myRoot = getRoot(lp.Character)
+    local tRoot = target and getRoot(target.Character)
+    if tRoot and myRoot then
+        myRoot.CFrame = tRoot.CFrame * CFrame.new(0, 4, 0)
+    end
+end})
+
+Tabs.Teleport:AddButton({Title = "Refresh List", Callback = function() plrDrop:SetValues(refreshPlayers()) end})
+task.spawn(function() while task.wait(5) do plrDrop:SetValues(refreshPlayers()) end end)
+
+Tabs.Teleport:AddToggle("ClickTP", {Title = "Click Teleport (Ctrl + LMB)", Default = false, Callback = function(v) States.ClickTP = v end})
+
+UserInput.InputBegan:Connect(function(input, gpe)
+    if gpe or not States.ClickTP then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if not UserInput:IsKeyDown(Enum.KeyCode.LeftControl) then return end
+
+    local mouse = lp:GetMouse()
+    local myRoot = getRoot(lp.Character)
+    if not myRoot then return end
+
+    local ray = workspace.CurrentCamera:ScreenPointToRay(mouse.X, mouse.Y)
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterDescendantsInstances = {lp.Character}
+    raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, raycastParams)
+    if result and result.Position then
+        myRoot.CFrame = CFrame.new(result.Position + Vector3.new(0, 4, 0))
+    end
+end)
+
+-- ==================== MISC ====================
+Tabs.Misc:AddToggle("AntiAFK", {
+    Title = "Anti AFK", Default = false,
+    Callback = function(v)
+        States.AntiAFK = v
+        if v then
+            task.spawn(function()
+                local vu = game:GetService("VirtualUser")
+                while States.AntiAFK do
+                    pcall(function()
+                        local root = getRoot(lp.Character)
+                        if root then
+                            local offset = Vector3.new(math.random(-3,3), 0, math.random(-3,3))
+                            root.CFrame = root.CFrame + offset
+                            task.wait(0.1)
+                            root.CFrame = root.CFrame - offset
+                        end
+                    end)
+                    task.wait(60 + math.random(5, 20))
+                end
+            end)
+        end
+    end
+})
+
+Tabs.Misc:AddToggle("HitboxExpander", {
+    Title = "Hitbox Expander", Default = false,
+    Callback = function(v)
+        States.HitboxExp = v
+        if v then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= lp and plr.Character then
+                    for _, part in ipairs(plr.Character:GetChildren()) do
+                        if part:IsA("BasePart") then
+                            part.Size = Vector3.new(Values.HitboxSize, Values.HitboxSize, Values.HitboxSize)
+                            part.Transparency = 0.7
+                            part.CanCollide = false
+                        end
+                    end
+                end
+            end
+        else
+            resetHitboxes()
+        end
+    end
+})
+
+Tabs.Misc:AddSlider("HitboxSize", {
+    Title = "Hitbox Size", Min = 4, Max = 30, Default = 10, Rounding = 0,
+    Callback = function(v)
+        Values.HitboxSize = v
+        if States.HitboxExp then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= lp and plr.Character then
+                    for _, part in ipairs(plr.Character:GetChildren()) do
+                        if part:IsA("BasePart") then
+                            part.Size = Vector3.new(v, v, v)
+                            part.Transparency = 0.7
+                            part.CanCollide = false
+                        end
+                    end
+                end
+            end
+        end
+    end
+})
+
+Tabs.Misc:AddToggle("AirWalk", {
+    Title = "AirWalk (Platform)", Default = false,
+    Callback = function(v)
+        States.AirWalk = v
+        if v then
+            if airPlatform then pcall(airPlatform.Destroy, airPlatform) end
+            airPlatform = Instance.new("Part")
+            airPlatform.Size = Vector3.new(5, 0.2, 5)
+            airPlatform.Transparency = 0.99
+            airPlatform.Anchored = true
+            airPlatform.CanCollide = true
+            airPlatform.CanTouch = false
+            airPlatform.Parent = workspace
+        else
+            if airPlatform then pcall(airPlatform.Destroy, airPlatform) airPlatform = nil end
+        end
+    end
+})
+
+-- ==================== MAIN ====================
+Tabs.MainTab:AddButton({
+    Title = "Our Telegram Channel",
+    Callback = function()
+        setclipboard("https://t.me/VeloxHubRb")
+        Fluent:Notify({Title = "Telegram", Content = "Ссылка скопирована", Duration = 5})
+    end
+})
+
+Tabs.MainTab:AddDropdown("Theme", {
+    Title = "Theme",
+    Values = {"Dark", "Light", "Amethyst", "Aqua", "Rose"},
+    Default = "Dark",
+    Callback = function(v) Fluent:SetTheme(v) end
+})
+
+Tabs.MainTab:AddButton({Title = "Destroy UI", Callback = function()
+    for _, conn in ipairs(connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    connections = {}
+    cleanupTracers()
+    restoreLighting()
+    Window:Destroy()
+end})
+
+Window:SelectTab(1)
+Fluent:Notify({Title = "Velox Hub", Content = "Загружен • исправлена большая часть багов", Duration = 6})
