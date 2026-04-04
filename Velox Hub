@@ -1,7 +1,7 @@
 local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
 local Window = Fluent:CreateWindow({
-    Title = "Velox Hub | Xeno",
-    SubTitle = "Universal Edition",
+    Title = "Velox Hub",
+    SubTitle = "Pro",
     TabWidth = 160,
     Size = UDim2.fromOffset(620, 520),
     Acrylic = false,
@@ -14,8 +14,52 @@ local Tabs = {
     Visuals  = Window:AddTab({ Title = "Visuals",  Icon = "eye" }),
     Teleport = Window:AddTab({ Title = "Teleport", Icon = "map-pin" }),
     Misc     = Window:AddTab({ Title = "Misc",     Icon = "package" }),
-    MainTab  = Window:AddTab({ Title = "Main",     Icon = "home" })
+    Delete   = Window:AddTab({ Title = "Delete",   Icon = "trash-2" }),
+    Fun      = Window:AddTab({ Title = "Fun",      Icon = "sparkles" }),
+    Waypoints = Window:AddTab({ Title = "Waypoints", Icon = "map" }),
+    Console   = Window:AddTab({ Title = "Console",   Icon = "terminal" }),
+    MainTab   = Window:AddTab({ Title = "Main",      Icon = "home" })
 }
+
+local WaypointsData = {} -- { ["Base"] = {cf = CFrame, color = Color3} }
+local waypointVisuals = {} -- { ["Base"] = Folder/Part }
+local selectedWaypointColor = Color3.fromRGB(255, 255, 255)
+
+local function createWaypointBeacon(name, cf, color)
+    if waypointVisuals[name] then
+        pcall(function() waypointVisuals[name]:Destroy() end)
+    end
+
+    local folder = Instance.new("Folder")
+    folder.Name = "Waypoint_" .. name
+    folder.Parent = workspace
+    
+    local part = Instance.new("Part")
+    part.Size = Vector3.new(1, 1, 1)
+    part.Transparency = 1
+    part.Anchored = true
+    part.CanCollide = false
+    part.CFrame = cf
+    part.Parent = folder
+
+    local bg = Instance.new("BillboardGui")
+    bg.Size = UDim2.new(0, 200, 0, 50)
+    bg.AlwaysOnTop = true
+    bg.StudsOffset = Vector3.new(0, 3, 0)
+    bg.Parent = part
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Text = name
+    label.TextColor3 = color
+    label.TextStrokeTransparency = 0
+    label.Font = Enum.Font.SourceSansBold
+    label.TextScaled = true
+    label.Parent = bg
+
+    waypointVisuals[name] = folder
+end
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -41,7 +85,14 @@ local States = {
     BunnyHop    = false,
     LowGravity  = false,
     Tracers     = false,
-    NameESP     = false
+    NameESP     = false,
+    AntiKB      = false,
+    Spider      = false,
+    SpinBot     = false,
+    AdminDetector = false,
+    Freecam       = false,
+    Breadcrumbs   = false,
+    Rainbow       = false
 }
 
 local Values = {
@@ -51,7 +102,9 @@ local Values = {
     HitboxSize  = 10,
     SuperJump   = 150,
     Gravity     = workspace.Gravity,
-    SelectedPl  = ""
+    SelectedPl  = "",
+    SpinSpeed   = 50,
+    FreecamSpeed = 50
 }
 
 local connections = {}          -- для отписки при уничтожении
@@ -170,6 +223,11 @@ local function applyCharacterFeatures(char)
                 part.CanCollide = false
             end
         end
+    end
+
+    local animate = char:FindFirstChild("Animate")
+    if animate then
+        animate.Disabled = States.Spider
     end
 end
 
@@ -385,6 +443,33 @@ end)
 
 Tabs.Main:AddToggle("LowGravity", {Title = "Low Gravity", Default = false, Callback = function(v) States.LowGravity = v updateGravity() end})
 
+Tabs.Main:AddToggle("AntiKnockback", {
+    Title = "Anti Knockback", 
+    Default = false, 
+    Callback = function(v) 
+        States.AntiKB = v 
+    end
+})
+
+Tabs.Main:AddButton({
+    Title = "Velocity Freeze",
+    Callback = function()
+        local root = getRoot(lp.Character)
+        if root then
+            -- Современные свойства для обнуления скорости
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+            
+            -- Кратковременная фиксация для гарантии остановки
+            root.Anchored = true
+            task.wait(0.1)
+            root.Anchored = false
+            
+            Fluent:Notify({Title = "Movement", Content = "Velocity frozen (Modern API)", Duration = 2})
+        end
+    end
+})
+
 -- ==================== VISUALS ====================
 local TRACER_MAX_DIST = 450
 
@@ -413,6 +498,12 @@ local function updateTracers()
             line.Color = Color3.fromRGB(255, 70, 70)
             line.Transparency = 0.8
             tracers[plr] = line
+        end
+
+        if States.Rainbow then
+            line.Color = rainbowColor
+        else
+            line.Color = Color3.fromRGB(255, 70, 70)
         end
 
         local pos, onScreen = cam:WorldToViewportPoint(root.Position)
@@ -505,7 +596,47 @@ Players.PlayerRemoving:Connect(function(plr)
     end
 end)
 
+RunService.Heartbeat:Connect(function()
+    local root = getRoot(lp.Character)
+    local hum = getHum(lp.Character)
+    if not root or not hum then return end
+
+    if States.AntiKB and not States.Flying then
+        if hum.MoveDirection.Magnitude > 0 then
+            -- Если игрок идет, фиксируем скорость на уровне WalkSpeed в направлении движения
+            local targetVel = hum.MoveDirection * hum.WalkSpeed
+            root.Velocity = Vector3.new(targetVel.X, root.Velocity.Y, targetVel.Z)
+        else
+            -- Если игрок стоит, полностью убираем горизонтальную скорость
+            root.Velocity = Vector3.new(0, root.Velocity.Y, 0)
+        end
+        -- Убираем вращательную скорость (чтобы не крутило при ударе)
+        root.RotVelocity = Vector3.new(0, 0, 0)
+    end
+
+    if States.Spider then
+        local raycastParams = RaycastParams.new()
+        raycastParams.FilterDescendantsInstances = {lp.Character}
+        raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+
+        local raycastResult = workspace:Raycast(root.Position, root.CFrame.LookVector * 1.5, raycastParams)
+        if raycastResult then
+            root.Velocity = Vector3.new(root.Velocity.X, 25, root.Velocity.Z)
+        end
+    end
+
+    if States.SpinBot then
+        root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(Values.SpinSpeed), 0)
+    end
+end)
+
+local rainbowColor = Color3.fromRGB(255, 0, 0)
 RunService.RenderStepped:Connect(function()
+    if States.Rainbow then
+        local hue = tick() % 5 / 5
+        rainbowColor = Color3.fromHSV(hue, 1, 1)
+    end
+
     local char = lp.Character
     if not char then return end
 
@@ -523,6 +654,13 @@ RunService.RenderStepped:Connect(function()
 
     if States.Tracers then
         updateTracers()
+    end
+
+    -- Обновление ESP Highlight (радуга)
+    if States.ESP and States.Rainbow then
+        for _, hl in pairs(espHighlights) do
+            hl.FillColor = rainbowColor
+        end
     end
 
     if States.FullBright or States.NoFog or States.Shaders then
@@ -600,6 +738,83 @@ Tabs.Visuals:AddToggle("Evening Shaders", {Title = "Evening Shaders", Default = 
     end
 end})
 
+local freecamPart
+Tabs.Visuals:AddToggle("Freecam", {
+    Title = "Freecam", 
+    Default = false, 
+    Callback = function(v)
+        States.Freecam = v
+        local cam = workspace.CurrentCamera
+        if v then
+            freecamPart = Instance.new("Part")
+            freecamPart.Name = "VeloxFreecam"
+            freecamPart.Transparency = 1
+            freecamPart.CanCollide = false
+            freecamPart.Anchored = true
+            freecamPart.CFrame = cam.CFrame
+            freecamPart.Parent = workspace
+            cam.CameraSubject = freecamPart
+            
+            task.spawn(function()
+                while States.Freecam do
+                    local move = Vector3.new()
+                    if UserInput:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
+                    if UserInput:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
+                    if UserInput:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
+                    if UserInput:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
+                    if UserInput:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.new(0,1,0) end
+                    if UserInput:IsKeyDown(Enum.KeyCode.LeftControl) then move -= Vector3.new(0,1,0) end
+                    
+                    freecamPart.CFrame = freecamPart.CFrame + (move * (Values.FreecamSpeed / 100))
+                    task.wait()
+                end
+                if freecamPart then freecamPart:Destroy() end
+                local hum = getHum(lp.Character)
+                if hum then cam.CameraSubject = hum end
+            end)
+        else
+            if freecamPart then freecamPart:Destroy() end
+            local hum = getHum(lp.Character)
+            if hum then cam.CameraSubject = hum end
+        end
+    end
+})
+
+Tabs.Visuals:AddSlider("FreecamSpeed", {Title = "Freecam Speed", Min = 10, Max = 500, Default = 50, Rounding = 0, Callback = function(v) Values.FreecamSpeed = v end})
+
+Tabs.Visuals:AddToggle("Breadcrumbs", {
+    Title = "Breadcrumbs (Trail)", 
+    Default = false, 
+    Callback = function(v)
+        States.Breadcrumbs = v
+        if v then
+            task.spawn(function()
+                while States.Breadcrumbs do
+                    local root = getRoot(lp.Character)
+                    if root then
+                        local p = Instance.new("Part")
+                        p.Size = Vector3.new(0.5, 0.5, 0.5)
+                        p.Transparency = 0.5
+                        p.Color = Color3.fromRGB(0, 255, 255)
+                        p.Anchored = true
+                        p.CanCollide = false
+                        p.CFrame = root.CFrame * CFrame.new(0, -2, 0)
+                        p.Parent = workspace
+                        game:GetService("Debris"):AddItem(p, 5)
+                    end
+                    task.wait(0.2)
+                end
+            end)
+        end
+    end
+})
+
+Tabs.Visuals:AddToggle("Rainbow", {
+    Title = "Rainbow Elements (ESP/Tracers)", 
+    Default = false, 
+    Callback = function(v) States.Rainbow = v end
+})
+
 -- ==================== TELEPORT ====================
 local function refreshPlayers()
     local tbl = {}
@@ -622,6 +837,64 @@ Tabs.Teleport:AddButton({Title = "Teleport", Callback = function()
         myRoot.CFrame = tRoot.CFrame * CFrame.new(0, 4, 0)
     end
 end})
+
+local teleportObjectName = ""
+Tabs.Teleport:AddInput("TeleportObjectInput", {
+    Title = "Object Name",
+    Default = "",
+    Placeholder = "Enter object name...",
+    Callback = function(v)
+        teleportObjectName = v
+    end
+})
+
+Tabs.Teleport:AddButton({
+    Title = "Teleport to Object",
+    Callback = function()
+        if teleportObjectName == "" then
+            return Fluent:Notify({Title = "Error", Content = "Please enter an object name", Duration = 3})
+        end
+        
+        local targetObj = nil
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj.Name == teleportObjectName and (obj:IsA("BasePart") or obj:IsA("Model")) then
+                targetObj = obj
+                break
+            end
+        end
+        
+        local myRoot = getRoot(lp.Character)
+        if targetObj and myRoot then
+            local targetPos
+            if targetObj:IsA("Model") then
+                targetPos = targetObj:GetPivot()
+            else
+                targetPos = targetObj.CFrame
+            end
+            myRoot.CFrame = targetPos * CFrame.new(0, 4, 0)
+            Fluent:Notify({Title = "Teleport", Content = "Teleported to " .. teleportObjectName, Duration = 3})
+        else
+            Fluent:Notify({Title = "Error", Content = "Object not found", Duration = 3})
+        end
+    end
+})
+
+Tabs.Teleport:AddButton({
+    Title = "Tween Teleport", 
+    Callback = function()
+        local target = Players:FindFirstChild(Values.SelectedPl)
+        local myRoot = getRoot(lp.Character)
+        local tRoot = target and getRoot(target.Character)
+        if tRoot and myRoot then
+            local dist = (myRoot.Position - tRoot.Position).Magnitude
+            local tweenTime = dist / 100
+            local tweenInfo = TweenInfo.new(tweenTime, Enum.EasingStyle.Linear)
+            local tween = game:GetService("TweenService"):Create(myRoot, tweenInfo, {CFrame = tRoot.CFrame * CFrame.new(0, 4, 0)})
+            tween:Play()
+            Fluent:Notify({Title = "Tween TP", Content = "Moving to " .. Values.SelectedPl, Duration = tweenTime})
+        end
+    end
+})
 
 Tabs.Teleport:AddButton({Title = "Refresh List", Callback = function() plrDrop:SetValues(refreshPlayers()) end})
 task.spawn(function() while task.wait(5) do plrDrop:SetValues(refreshPlayers()) end end)
@@ -734,6 +1007,276 @@ Tabs.Misc:AddToggle("AirWalk", {
     end
 })
 
+Tabs.Misc:AddToggle("AdminDetector", {
+    Title = "Admin Detector", 
+    Default = false, 
+    Callback = function(v) 
+        States.AdminDetector = v 
+    end
+})
+
+Tabs.Misc:AddButton({
+    Title = "Server Hop",
+    Callback = function()
+        local HttpService = game:GetService("HttpService")
+        local TeleportService = game:GetService("TeleportService")
+        local placeId = game.PlaceId
+        
+        local servers = {}
+        local success, result = pcall(function()
+            return game:HttpGet("https://games.roblox.com/v1/games/" .. placeId .. "/servers/Public?sortOrder=Asc&limit=100")
+        end)
+        
+        if success then
+            local decoded = HttpService:JSONDecode(result)
+            for _, server in ipairs(decoded.data) do
+                if server.playing < server.maxPlayers and server.id ~= game.JobId then
+                    table.insert(servers, server.id)
+                end
+            end
+        end
+        
+        if #servers > 0 then
+            TeleportService:TeleportToPlaceInstance(placeId, servers[math.random(1, #servers)], lp)
+        else
+            Fluent:Notify({Title = "Server Hop", Content = "No available servers found", Duration = 3})
+        end
+    end
+})
+
+local function checkPlayer(plr)
+    if not States.AdminDetector then return end
+    if plr == lp then return end
+
+    -- Проверка на официальную группу админов Roblox
+    local isAdmin = plr:IsInGroup(1200769)
+    -- Проверка на очень старые или подозрительно новые аккаунты (опционально)
+    local isSus = plr.AccountAge < 30 -- Меньше месяца
+
+    if isAdmin then
+        Fluent:Notify({
+            Title = "ADMIN DETECTED!",
+            Content = string.format("Admin '%s' joined the game!", plr.Name),
+            Duration = 20
+        })
+    elseif isSus then
+        Fluent:Notify({
+            Title = "Suspicious Player",
+            Content = string.format("Player '%s' has a very new account (%d days)", plr.Name, plr.AccountAge),
+            Duration = 10
+        })
+    end
+end
+
+Players.PlayerAdded:Connect(checkPlayer)
+for _, plr in ipairs(Players:GetPlayers()) do
+    task.spawn(checkPlayer, plr)
+end
+
+Tabs.Misc:AddButton({
+    Title = "Small Server Hop",
+    Callback = function()
+        local HttpService = game:GetService("HttpService")
+        local TeleportService = game:GetService("TeleportService")
+        local placeId = game.PlaceId
+        
+        local success, result = pcall(function()
+            return game:HttpGet("https://games.roblox.com/v1/games/" .. placeId .. "/servers/Public?sortOrder=Asc&limit=100")
+        end)
+        
+        if success then
+            local decoded = HttpService:JSONDecode(result)
+            local targetServer = nil
+            local minPlayers = math.huge
+            
+            for _, server in ipairs(decoded.data) do
+                if server.playing < server.maxPlayers and server.id ~= game.JobId then
+                    if server.playing < minPlayers then
+                        minPlayers = server.playing
+                        targetServer = server.id
+                    end
+                end
+            end
+            
+            if targetServer then
+                TeleportService:TeleportToPlaceInstance(placeId, targetServer, lp)
+            else
+                Fluent:Notify({Title = "Server Hop", Content = "No small servers found", Duration = 3})
+            end
+        end
+    end
+})
+
+-- ==================== CONSOLE ====================
+local consoleLog = Tabs.Console:AddParagraph({
+    Title = "Internal Logs",
+    Content = "Console initialized...\n"
+})
+
+local function updateConsole(message, messageType)
+    local timestamp = os.date("%H:%M:%S")
+    local typeName = tostring(messageType):gsub("Enum.MessageType.", "")
+    local entry = string.format("[%s] [%s]: %s\n", timestamp, typeName, message)
+    
+    -- Ограничиваем размер лога, чтобы не лагало
+    local currentText = consoleLog.Content
+    local lines = {}
+    for line in currentText:gmatch("[^\n]+") do
+        table.insert(lines, line)
+    end
+    
+    if #lines > 25 then
+        table.remove(lines, 1)
+        currentText = table.concat(lines, "\n") .. "\n"
+    end
+    
+    consoleLog:SetSetContent(currentText .. entry)
+end
+
+game:GetService("LogService").MessageOut:Connect(updateConsole)
+
+-- ==================== FUN ====================
+Tabs.Fun:AddToggle("Spider", {
+    Title = "Spider (Wall Climb)", 
+    Default = false, 
+    Callback = function(v) 
+        States.Spider = v 
+        local char = lp.Character
+        if char then
+            local animate = char:FindFirstChild("Animate")
+            if animate then
+                animate.Disabled = v
+            end
+        end
+    end
+})
+
+Tabs.Fun:AddToggle("SpinBot", {
+    Title = "SpinBot", 
+    Default = false, 
+    Callback = function(v) States.SpinBot = v end
+})
+
+Tabs.Fun:AddSlider("SpinSpeed", {
+    Title = "Spin Speed", 
+    Min = 10, 
+    Max = 100, 
+    Default = 50, 
+    Rounding = 0, 
+    Callback = function(v) Values.SpinSpeed = v end
+})
+
+-- ==================== DELETE ====================
+local deleteItemName = ""
+Tabs.Delete:AddInput("DeleteInput", {
+    Title = "Item Name",
+    Default = "",
+    Placeholder = "Enter object name...",
+    Callback = function(v)
+        deleteItemName = v
+    end
+})
+
+Tabs.Delete:AddButton({
+    Title = "Delete Object(s)",
+    Callback = function()
+        if deleteItemName == "" then
+            return Fluent:Notify({Title = "Error", Content = "Please enter a name", Duration = 3})
+        end
+        
+        local count = 0
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj.Name == deleteItemName then
+                pcall(function() obj:Destroy() end)
+                count = count + 1
+            end
+        end
+        
+        Fluent:Notify({
+            Title = "Delete",
+            Content = string.format("Deleted %d object(s) named '%s'", count, deleteItemName),
+            Duration = 5
+        })
+    end
+})
+
+-- ==================== WAYPOINTS ====================
+local waypointInput = ""
+local selectedWaypoint = ""
+
+Tabs.Waypoints:AddInput("WaypointName", {
+    Title = "Waypoint Name",
+    Default = "",
+    Placeholder = "Enter name (e.g. Base)...",
+    Callback = function(v) waypointInput = v end
+})
+
+Tabs.Waypoints:AddColorpicker("WaypointColor", {
+    Title = "Waypoint Color",
+    Default = Color3.fromRGB(255, 255, 255),
+    Callback = function(v) selectedWaypointColor = v end
+})
+
+local waypointDropdown = Tabs.Waypoints:AddDropdown("SelectWaypoint", {
+    Title = "Select Waypoint",
+    Values = {},
+})
+
+waypointDropdown:OnChanged(function(v) selectedWaypoint = v end)
+
+local function updateWaypointDropdown()
+    local names = {}
+    for name, _ in pairs(WaypointsData) do
+        table.insert(names, name)
+    end
+    waypointDropdown:SetValues(names)
+end
+
+Tabs.Waypoints:AddButton({
+    Title = "Save Current Position",
+    Callback = function()
+        if waypointInput == "" then
+            return Fluent:Notify({Title = "Waypoints", Content = "Please enter a name", Duration = 3})
+        end
+        local root = getRoot(lp.Character)
+        if root then
+            WaypointsData[waypointInput] = {cf = root.CFrame, color = selectedWaypointColor}
+            createWaypointBeacon(waypointInput, root.CFrame, selectedWaypointColor)
+            updateWaypointDropdown()
+            Fluent:Notify({Title = "Waypoints", Content = "Saved: " .. waypointInput, Duration = 3})
+        end
+    end
+})
+
+Tabs.Waypoints:AddButton({
+    Title = "Teleport to Waypoint",
+    Callback = function()
+        if selectedWaypoint == "" or not WaypointsData[selectedWaypoint] then
+            return Fluent:Notify({Title = "Waypoints", Content = "Please select a valid waypoint", Duration = 3})
+        end
+        local root = getRoot(lp.Character)
+        if root then
+            root.CFrame = WaypointsData[selectedWaypoint].cf
+            Fluent:Notify({Title = "Waypoints", Content = "Teleported to: " .. selectedWaypoint, Duration = 3})
+        end
+    end
+})
+
+Tabs.Waypoints:AddButton({
+    Title = "Delete Selected Waypoint",
+    Callback = function()
+        if selectedWaypoint == "" then return end
+        if waypointVisuals[selectedWaypoint] then
+            pcall(function() waypointVisuals[selectedWaypoint]:Destroy() end)
+            waypointVisuals[selectedWaypoint] = nil
+        end
+        WaypointsData[selectedWaypoint] = nil
+        selectedWaypoint = ""
+        updateWaypointDropdown()
+        Fluent:Notify({Title = "Waypoints", Content = "Deleted waypoint", Duration = 3})
+    end
+})
+
 -- ==================== MAIN ====================
 Tabs.MainTab:AddButton({
     Title = "Our Telegram Channel",
@@ -761,4 +1304,4 @@ Tabs.MainTab:AddButton({Title = "Destroy UI", Callback = function()
 end})
 
 Window:SelectTab(1)
-Fluent:Notify({Title = "Velox Hub", Content = "Загружен • исправлена большая часть багов", Duration = 6})
+Fluent:Notify({Title = "Velox Hub", Content = "1.9", Duration = 6})
